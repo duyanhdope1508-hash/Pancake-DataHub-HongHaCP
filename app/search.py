@@ -32,6 +32,44 @@ def _has_text(column: Any) -> Any:
     return and_(column.is_not(None), column != "")
 
 
+def returned_condition() -> Any:
+    """Orders that are returned or being returned.
+
+    Keep this in step with the partial index ix_core_orders_returned (migration 025):
+    PostgreSQL only uses that index when the query repeats its predicate exactly.
+    """
+    return or_(
+        _has_text(CoreOrder.returned_reason),
+        func.coalesce(CoreOrder.return_fee, 0) > 0,
+        func.coalesce(CoreOrder.status_name, "").ilike("%hoàn%"),
+        func.coalesce(CoreOrder.delivery_status, "").ilike("%hoàn%"),
+    )
+
+
+def resolve_exact_name_match(
+    session: Session,
+    query: str | None,
+    shop_id: str | list[str] | None = None,
+) -> bool | None:
+    """Return whether the search text is exactly some customer's name.
+
+    Deciding this before building the order query lets PostgreSQL run only one of
+    the two search paths instead of combining the exact lookup with a broad
+    trigram scan whose rows are then discarded.
+    """
+    clean_query = query.strip() if query else ""
+    if not clean_query:
+        return None
+    exact_name_exists = select(CoreOrder.source_order_id).where(
+        CoreOrder.customer_name_search == normalize_customer_name(clean_query)
+    )
+    if shop_id is not None:
+        exact_name_exists = exact_name_exists.where(
+            CoreOrder.shop_id.in_(_filter_values(shop_id))
+        )
+    return session.scalar(exact_name_exists.limit(1)) is not None
+
+
 def filtered_orders_statement(
     *,
     query: str | None = None,
@@ -51,6 +89,7 @@ def filtered_orders_statement(
     product: str | None = None,
     order_keys: list[tuple[str, str]] | None = None,
     include_customer: bool = True,
+    exact_name_match: bool | None = None,
 ) -> Any:
     if include_customer:
         statement = select(CoreOrder, CoreCustomer).outerjoin(
@@ -69,26 +108,25 @@ def filtered_orders_statement(
     if clean_query:
         escaped_query = escape_like(clean_query)
         normalized_name = normalize_customer_name(clean_query)
-        exact_order = aliased(CoreOrder)
-        exact_name_exists = (
-            select(1)
-            .select_from(exact_order)
-            .where(exact_order.customer_name_search == normalized_name)
-        )
-        if has_shop_constraint:
-            exact_name_exists = exact_name_exists.where(exact_order.shop_id.in_(shop_ids))
-        exact_name_exists = exact_name_exists.exists()
-        statement = statement.where(
-            or_(
-                CoreOrder.customer_name_search == normalized_name,
-                and_(
-                    ~exact_name_exists,
-                    CoreOrder.search_text.ilike(
-                        f"%{escaped_query}%", escape="\\"
-                    ),
-                ),
+        exact_condition = CoreOrder.customer_name_search == normalized_name
+        broad_condition = CoreOrder.search_text.ilike(f"%{escaped_query}%", escape="\\")
+        if exact_name_match is True:
+            statement = statement.where(exact_condition)
+        elif exact_name_match is False:
+            statement = statement.where(broad_condition)
+        else:
+            exact_order = aliased(CoreOrder)
+            exact_name_exists = (
+                select(1)
+                .select_from(exact_order)
+                .where(exact_order.customer_name_search == normalized_name)
             )
-        )
+            if has_shop_constraint:
+                exact_name_exists = exact_name_exists.where(exact_order.shop_id.in_(shop_ids))
+            exact_name_exists = exact_name_exists.exists()
+            statement = statement.where(
+                or_(exact_condition, and_(~exact_name_exists, broad_condition))
+            )
 
     if has_shop_constraint:
         statement = statement.where(CoreOrder.shop_id.in_(shop_ids))
@@ -132,15 +170,8 @@ def filtered_orders_statement(
             sent_condition if sent_to_carrier else ~sent_condition
         )
     if returned is not None:
-        returned_condition = or_(
-            _has_text(CoreOrder.returned_reason),
-            func.coalesce(CoreOrder.return_fee, 0) > 0,
-            func.coalesce(CoreOrder.status_name, "").ilike("%hoàn%"),
-            func.coalesce(CoreOrder.delivery_status, "").ilike("%hoàn%"),
-        )
-        statement = statement.where(
-            returned_condition if returned else ~returned_condition
-        )
+        condition = returned_condition()
+        statement = statement.where(condition if returned else ~condition)
 
     clean_product = product.strip() if product else ""
     if clean_product:
@@ -200,8 +231,8 @@ def search_orders(
         "sent_to_carrier": sent_to_carrier,
         "returned": returned,
         "product": product,
+        "exact_name_match": resolve_exact_name_match(session, query, shop_id),
     }
-    statement = filtered_orders_statement(**filter_arguments)
     aggregate_statement = filtered_orders_statement(
         **filter_arguments,
         include_customer=False,
@@ -227,22 +258,56 @@ def search_orders(
         total = session.scalar(select(func.count()).select_from(count_source)) or 0
 
     offset = (page_number - 1) * page_size
+    # The order keys make the ordering total, so the page chosen in the inner query
+    # comes back in the same order from the outer one.
+    tie_breakers = (CoreOrder.shop_id.asc(), CoreOrder.source_order_id.asc())
     if sort_by == "customer":
         ordering = (
             CoreOrder.customer_group_key.asc(),
             CoreOrder.source_updated_at.desc().nullslast(),
+            *tie_breakers,
         )
     elif sort_by == "oldest":
-        ordering = (CoreOrder.source_updated_at.asc().nullslast(),)
+        ordering = (CoreOrder.source_updated_at.asc().nullslast(), *tie_breakers)
     elif sort_by == "value_desc":
         ordering = (
             CoreOrder.total_price.desc().nullslast(),
             CoreOrder.source_updated_at.desc().nullslast(),
+            *tie_breakers,
         )
     else:
-        ordering = (CoreOrder.source_updated_at.desc().nullslast(),)
+        ordering = (CoreOrder.source_updated_at.desc().nullslast(), *tie_breakers)
+    # Pick the page from core_orders alone, then join customers for those rows only.
+    # Joining first made PostgreSQL look up a customer for every skipped row, which
+    # cost seconds on deep pages.
+    page_keys = (
+        aggregate_statement.with_only_columns(
+            CoreOrder.shop_id,
+            CoreOrder.source_order_id,
+            maintain_column_froms=True,
+        )
+        .order_by(*ordering)
+        .offset(offset)
+        .limit(page_size)
+        .subquery()
+    )
     rows = session.execute(
-        statement.order_by(*ordering).offset(offset).limit(page_size)
+        select(CoreOrder, CoreCustomer)
+        .join(
+            page_keys,
+            and_(
+                CoreOrder.shop_id == page_keys.c.shop_id,
+                CoreOrder.source_order_id == page_keys.c.source_order_id,
+            ),
+        )
+        .outerjoin(
+            CoreCustomer,
+            and_(
+                CoreCustomer.shop_id == CoreOrder.shop_id,
+                CoreCustomer.source_customer_id == CoreOrder.source_customer_id,
+            ),
+        )
+        .order_by(*ordering)
     ).all()
     shop_names = dict(
         session.execute(
@@ -339,6 +404,10 @@ def summarize_filtered_orders(session: Session, statement: Any) -> dict[str, Any
 
 
 def summarize_orders(session: Session, **filters: Any) -> dict[str, Any]:
+    filters.setdefault(
+        "exact_name_match",
+        resolve_exact_name_match(session, filters.get("query"), filters.get("shop_id")),
+    )
     return summarize_filtered_orders(
         session,
         filtered_orders_statement(**filters, include_customer=False),
