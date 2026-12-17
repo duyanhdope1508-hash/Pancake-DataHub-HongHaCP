@@ -119,7 +119,7 @@ def test_models_no_longer_declare_dropped_indexes() -> None:
 def test_online_index_script_matches_the_migration() -> None:
     script = (ROOT / "scripts/build-query-indexes.sh").read_text(encoding="utf-8")
 
-    assert script.count("CREATE INDEX CONCURRENTLY IF NOT EXISTS") == 2
+    assert script.count("CREATE INDEX CONCURRENTLY IF NOT EXISTS") == 3
     assert "NOT i.indisvalid" in script
     for statement in migrations.QUERY_SPEED_INDEX_STATEMENTS:
         predicate_or_columns = statement.split(" ON core_orders ", 1)[1]
@@ -142,3 +142,45 @@ def test_postgres_is_tuned_for_the_2_gb_server() -> None:
         assert setting in db_section
     assert "mem_limit: 768m" in db_section
     assert "mem_limit: 512m" in api_section
+
+
+def test_migration_026_replaces_recent_index_and_tunes_autovacuum() -> None:
+    statements = dict(migrations.MIGRATIONS)[
+        "20261217_026_index_recent_order_keys_and_tune_autovacuum"
+    ]
+    joined = " ".join(statements)
+    assert (
+        "ix_core_orders_recent_keys ON core_orders "
+        "(source_updated_at DESC NULLS LAST, shop_id, source_order_id)" in joined
+    )
+    assert "DROP INDEX IF EXISTS ix_core_orders_source_updated_desc" in statements
+    assert "autovacuum_vacuum_scale_factor = 0.02" in joined
+    assert "autovacuum_vacuum_insert_scale_factor = 0.02" in joined
+    assert "autovacuum_analyze_scale_factor = 0.02" in joined
+    # The new index is created before the old one is dropped.
+    assert statements.index(migrations.RECENT_ORDER_KEYS_INDEX_STATEMENT) < statements.index(
+        "DROP INDEX IF EXISTS ix_core_orders_source_updated_desc"
+    )
+
+
+def test_recent_keys_index_matches_the_default_page_order() -> None:
+    session = Mock()
+    session.execute.side_effect = [
+        Mock(all=Mock(return_value=[])),
+        Mock(all=Mock(return_value=[])),
+    ]
+    search_orders(session, include_summary=False, known_summary={"total_orders": 0})
+    sql = str(session.execute.call_args_list[0].args[0].compile(dialect=postgresql.dialect()))
+    assert (
+        "ORDER BY core_orders.source_updated_at DESC NULLS LAST, "
+        "core_orders.shop_id ASC, core_orders.source_order_id ASC"
+    ) in sql
+
+
+def test_online_index_script_builds_the_recent_keys_index() -> None:
+    script = Path("scripts/build-query-indexes.sh").read_text(encoding="utf-8")
+    assert (
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_core_orders_recent_keys\n"
+        "  ON core_orders (source_updated_at DESC NULLS LAST, shop_id, source_order_id);"
+    ) in script
+    assert script.count("'ix_core_orders_recent_keys'") == 2
