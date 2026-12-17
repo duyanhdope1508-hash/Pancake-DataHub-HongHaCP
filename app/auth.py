@@ -38,6 +38,10 @@ def login_throttle_key(username: str, ip_address: str) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
+# Not a valid IP address, so the per-account counter never shares a key with a per-IP one.
+ACCOUNT_THROTTLE_SCOPE = "account"
+
+
 def login_retry_after(
     db: Session,
     *,

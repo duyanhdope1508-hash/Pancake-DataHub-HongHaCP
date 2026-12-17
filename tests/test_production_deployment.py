@@ -38,7 +38,9 @@ def test_production_compose_uses_outbound_only_cloudflare_tunnel() -> None:
     assert 'user: "${APP_UID:-1000}:${APP_GID:-1000}"' in api_section
     assert 'user: "${APP_UID:-1000}:${APP_GID:-1000}"' in worker_section
     assert 'AUTH_COOKIE_SECURE: "true"' in api_section
-    assert "--proxy-headers" in api_section
+    assert "--no-proxy-headers" in api_section
+    assert "--forwarded-allow-ips" not in api_section
+    assert 'TRUST_CLOUDFLARE_CLIENT_IP: "true"' in api_section
     assert "--no-access-log" in api_section
     assert "cloudflare/cloudflared:2026.10.7" in tunnel_section
     assert 'user: "${CLOUDFLARED_UID:-1000}:${CLOUDFLARED_GID:-1000}"' in tunnel_section
