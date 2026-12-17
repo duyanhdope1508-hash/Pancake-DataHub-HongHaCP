@@ -13,6 +13,7 @@ def backup_alert_message(
     backup_size: str | None = None,
     disk_free: str | None = None,
     retained_count: int | None = None,
+    offsite: str | None = None,
 ) -> str:
     if status == "success":
         lines = ["✅ HỒNG HÀ DATAHUB", "Backup PostgreSQL đã hoàn thành."]
@@ -26,6 +27,10 @@ def backup_alert_message(
         lines.append(f"Ổ đĩa còn trống: {disk_free}")
     if retained_count is not None:
         lines.append(f"Số bản local đang giữ: {retained_count}")
+    if offsite == "uploaded":
+        lines.append("Bản mã hoá ngoài VPS (Cloudflare R2): đã tải lên.")
+    elif offsite == "not-configured":
+        lines.append("⚠️ Chưa cấu hình backup ngoài VPS: chỉ có bản trên chính server.")
     return "\n".join(lines)
 
 
@@ -36,6 +41,7 @@ async def _notify(args: argparse.Namespace) -> int:
         backup_size=args.backup_size,
         disk_free=args.disk_free,
         retained_count=args.retained_count,
+        offsite=args.offsite,
     )
     sent = await send_telegram_alert(get_settings().telegram_alerts_file, message)
     if sent is True:
@@ -55,6 +61,7 @@ def main() -> None:
     parser.add_argument("--backup-size")
     parser.add_argument("--disk-free")
     parser.add_argument("--retained-count", type=int)
+    parser.add_argument("--offsite", choices=("uploaded", "not-configured"))
     raise SystemExit(asyncio.run(_notify(parser.parse_args())))
 
 

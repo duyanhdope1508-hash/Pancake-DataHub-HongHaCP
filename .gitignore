@@ -6,6 +6,9 @@ secrets/*.json
 secrets/*.tmp
 secrets/cloudflare_tunnel_token
 !secrets/*.example.json
+secrets/*.env
+!secrets/*.example.env
+secrets/backup_age_recipients.txt
 .venv/
 __pycache__/
 *.py[cod]
