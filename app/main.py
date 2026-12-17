@@ -1,3 +1,4 @@
+import ipaddress
 import logging
 import secrets
 from contextlib import asynccontextmanager
@@ -22,6 +23,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from app.abuse import QuotaDecision, consume_quota
 from app.audit import add_audit_event, list_audit_logs, list_security_alerts
 from app.auth import (
+    ACCOUNT_THROTTLE_SCOPE,
     CSRF_COOKIE_NAME,
     SESSION_COOKIE_NAME,
     InvalidCurrentPasswordError,
@@ -243,9 +245,22 @@ def _record_audit(
         return event is not None
 
 
-def _audit_client(request: Request) -> tuple[str | None, str | None]:
+CLOUDFLARE_CLIENT_IP_HEADER = "cf-connecting-ip"
+
+
+def _client_ip(request: Request) -> str | None:
+    if get_settings().trust_cloudflare_client_ip:
+        header_value = request.headers.get(CLOUDFLARE_CLIENT_IP_HEADER, "").strip()
+        try:
+            return str(ipaddress.ip_address(header_value))[:64]
+        except ValueError:
+            pass
     client = request.client
-    ip_address = client.host[:64] if client and client.host else None
+    return client.host[:64] if client and client.host else None
+
+
+def _audit_client(request: Request) -> tuple[str | None, str | None]:
+    ip_address = _client_ip(request)
     raw_user_agent = request.headers.get("user-agent", "").strip()
     user_agent = raw_user_agent[:512] or None
     return ip_address, user_agent
@@ -601,10 +616,17 @@ def login(request: Request, payload: LoginRequest, response: Response) -> dict:
     throttle_ip = ip_address or "unknown"
 
     with SessionLocal() as session:
-        retry_after = login_retry_after(
-            session,
-            username=throttle_username,
-            ip_address=throttle_ip,
+        retry_after = max(
+            login_retry_after(
+                session,
+                username=throttle_username,
+                ip_address=throttle_ip,
+            ),
+            login_retry_after(
+                session,
+                username=throttle_username,
+                ip_address=ACCOUNT_THROTTLE_SCOPE,
+            ),
         )
         if retry_after:
             raise HTTPException(
@@ -625,6 +647,14 @@ def login(request: Request, payload: LoginRequest, response: Response) -> dict:
                 max_failures=settings.auth_login_max_failures,
                 window_seconds=settings.auth_login_window_seconds,
                 lock_seconds=settings.auth_login_lock_seconds,
+            )
+            record_login_failure(
+                session,
+                username=throttle_username,
+                ip_address=ACCOUNT_THROTTLE_SCOPE,
+                max_failures=settings.auth_account_max_failures,
+                window_seconds=settings.auth_account_window_seconds,
+                lock_seconds=settings.auth_account_lock_seconds,
             )
             session.add(
                 AuditLog(

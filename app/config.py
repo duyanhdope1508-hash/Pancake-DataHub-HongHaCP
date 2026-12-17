@@ -33,9 +33,15 @@ class Settings(BaseSettings):
     auth_session_hours: int = Field(default=12, ge=1, le=168)
     auth_cookie_secure: bool = False
     trusted_hosts: str = "*"
+    # Only enable when every request reaches the API through Cloudflare: the header is then
+    # set by Cloudflare and cannot be chosen by the client.
+    trust_cloudflare_client_ip: bool = False
     auth_login_max_failures: int = Field(default=5, ge=3, le=20)
     auth_login_window_seconds: int = Field(default=900, ge=60, le=86_400)
     auth_login_lock_seconds: int = Field(default=900, ge=60, le=86_400)
+    auth_account_max_failures: int = Field(default=20, ge=5, le=1_000)
+    auth_account_window_seconds: int = Field(default=3_600, ge=60, le=86_400)
+    auth_account_lock_seconds: int = Field(default=900, ge=60, le=86_400)
     auth_staff_max_sessions: int = Field(default=2, ge=1, le=10)
     staff_order_rows_per_5_minutes: int = Field(default=300, ge=20, le=10_000)
     staff_order_rows_per_hour: int = Field(default=2_000, ge=100, le=100_000)
