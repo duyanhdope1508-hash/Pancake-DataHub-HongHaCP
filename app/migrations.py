@@ -2,6 +2,26 @@ from collections.abc import Sequence
 
 from sqlalchemy import Connection, text
 
+# Narrow indexes that let order summaries (count, revenue, statuses) read only the
+# columns they need instead of the whole 1.4 GB table. The predicate of the returned
+# index must stay identical to app.search.returned_condition().
+# scripts/build-query-indexes.sh builds the same indexes CONCURRENTLY before a deploy,
+# so this migration then finds them and does not block writes during startup.
+QUERY_SPEED_INDEX_STATEMENTS: tuple[str, ...] = (
+    (
+        "CREATE INDEX IF NOT EXISTS ix_core_orders_summary "
+        "ON core_orders (inserted_at) INCLUDE (shop_id, business_status, total_price)"
+    ),
+    (
+        "CREATE INDEX IF NOT EXISTS ix_core_orders_returned "
+        "ON core_orders (inserted_at) INCLUDE (shop_id, business_status, total_price) "
+        "WHERE returned_reason IS NOT NULL AND returned_reason != '' "
+        "OR coalesce(return_fee, 0) > 0 "
+        "OR coalesce(status_name, '') ILIKE '%hoàn%' "
+        "OR coalesce(delivery_status, '') ILIKE '%hoàn%'"
+    ),
+)
+
 MIGRATIONS: Sequence[tuple[str, Sequence[str]]] = (
     (
         "20261102_001_add_core_order_page",
@@ -656,6 +676,16 @@ MIGRATIONS: Sequence[tuple[str, Sequence[str]]] = (
                 "CREATE INDEX IF NOT EXISTS ix_sync_requests_created "
                 "ON sync_requests (created_at)"
             ),
+        ),
+    ),
+    (
+        "20261217_025_speed_up_order_summaries",
+        QUERY_SPEED_INDEX_STATEMENTS
+        + (
+            "DROP INDEX IF EXISTS ix_core_orders_inserted_at",
+            "DROP INDEX IF EXISTS ix_core_orders_total_price",
+            "DROP INDEX IF EXISTS ix_core_orders_tracking_code",
+            "DROP INDEX IF EXISTS ix_core_order_items_order",
         ),
     ),
 )

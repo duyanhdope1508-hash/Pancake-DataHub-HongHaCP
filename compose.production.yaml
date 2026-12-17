@@ -33,6 +33,23 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-pancake_data}
       POSTGRES_USER: ${POSTGRES_USER:-pancake_app}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.production}
+    # Sized for the 2 GB VPS: the container limit below is 768 MB.
+    # random_page_cost 1.1 tells the planner the disk is SSD; JIT only adds
+    # compile time to these short reporting queries.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=1GB
+      - -c
+      - work_mem=8MB
+      - -c
+      - maintenance_work_mem=128MB
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - jit=off
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:
@@ -44,7 +61,7 @@ services:
       retries: 10
       start_period: 10s
     logging: *container-logging
-    mem_limit: 640m
+    mem_limit: 768m
     cpus: 1.25
     pids_limit: 256
     stop_grace_period: 1m
@@ -119,7 +136,7 @@ services:
       - ALL
     read_only: true
     logging: *container-logging
-    mem_limit: 640m
+    mem_limit: 512m
     cpus: 1.0
     pids_limit: 256
     stop_grace_period: 30s

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.business_status import business_status_label, classify_business_status
 from app.delivery_status import delivery_status_label
 from app.models import CoreOrder, Shop
-from app.search import filtered_orders_statement
+from app.search import filtered_orders_statement, resolve_exact_name_match
 
 EXPORT_MAX_ORDERS = 100_000
 STAFF_EXPORT_MAX_ORDERS = 500
@@ -115,6 +115,7 @@ def export_orders_xlsx(
         returned=returned,
         product=product,
         order_keys=order_keys,
+        exact_name_match=resolve_exact_name_match(session, query, shop_id),
     )
     count_source = statement.with_only_columns(
         CoreOrder.shop_id,

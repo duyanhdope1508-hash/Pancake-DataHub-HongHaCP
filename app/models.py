@@ -377,8 +377,6 @@ class CoreOrder(Base):
         Index("ix_core_orders_shop_page", "shop_id", "source_page_id"),
         Index("ix_core_orders_carrier_name", "carrier_name"),
         Index("ix_core_orders_delivery_status_only", "delivery_status"),
-        Index("ix_core_orders_inserted_at", "inserted_at"),
-        Index("ix_core_orders_total_price", "total_price"),
     )
 
     shop_id: Mapped[str] = mapped_column(
@@ -435,9 +433,8 @@ class CoreOrder(Base):
 
 class CoreOrderItem(Base):
     __tablename__ = "core_order_items"
-    __table_args__ = (
-        Index("ix_core_order_items_order", "shop_id", "source_order_id"),
-    )
+    # The primary key (shop_id, source_order_id, line_number) already serves lookups
+    # by order, so there is no separate (shop_id, source_order_id) index.
 
     shop_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     source_order_id: Mapped[str] = mapped_column(String(128), primary_key=True)
