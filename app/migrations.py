@@ -22,6 +22,26 @@ QUERY_SPEED_INDEX_STATEMENTS: tuple[str, ...] = (
     ),
 )
 
+# Holds the full order of the default "newest first" list (the search adds the order
+# keys as tie-breakers), so deep pages are an index-only scan instead of reading
+# thousands of order rows from disk. Replaces ix_core_orders_source_updated_desc.
+RECENT_ORDER_KEYS_INDEX_STATEMENT = (
+    "CREATE INDEX IF NOT EXISTS ix_core_orders_recent_keys "
+    "ON core_orders (source_updated_at DESC NULLS LAST, shop_id, source_order_id)"
+)
+
+# Sync rewrites orders all the time. With the default 20 % threshold autovacuum ran
+# only every ~450,000 changed rows, so the visibility map went stale and the
+# index-only summary scans fell back to reading the table (930 ms instead of 70 ms
+# for the 30-day summary). 2 % keeps it fresh; the lock taken here is brief and
+# does not block reads or writes.
+CORE_ORDERS_AUTOVACUUM_STATEMENT = (
+    "ALTER TABLE core_orders SET ("
+    "autovacuum_vacuum_scale_factor = 0.02, "
+    "autovacuum_vacuum_insert_scale_factor = 0.02, "
+    "autovacuum_analyze_scale_factor = 0.02)"
+)
+
 MIGRATIONS: Sequence[tuple[str, Sequence[str]]] = (
     (
         "20261102_001_add_core_order_page",
@@ -686,6 +706,14 @@ MIGRATIONS: Sequence[tuple[str, Sequence[str]]] = (
             "DROP INDEX IF EXISTS ix_core_orders_total_price",
             "DROP INDEX IF EXISTS ix_core_orders_tracking_code",
             "DROP INDEX IF EXISTS ix_core_order_items_order",
+        ),
+    ),
+    (
+        "20261217_026_index_recent_order_keys_and_tune_autovacuum",
+        (
+            RECENT_ORDER_KEYS_INDEX_STATEMENT,
+            "DROP INDEX IF EXISTS ix_core_orders_source_updated_desc",
+            CORE_ORDERS_AUTOVACUUM_STATEMENT,
         ),
     ),
 )
