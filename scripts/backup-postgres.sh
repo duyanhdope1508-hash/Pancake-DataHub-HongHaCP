@@ -8,6 +8,7 @@ COMPOSE_FILE=${COMPOSE_FILE:-$PROJECT_DIR/compose.production.yaml}
 BACKUP_DIR=${BACKUP_DIR:-$PROJECT_DIR/backups}
 BACKUP_RETENTION_COUNT=${BACKUP_RETENTION_COUNT:-3}
 BACKUP_MIN_FREE_GB=${BACKUP_MIN_FREE_GB:-8}
+OFFSITE_CONFIG_FILE=${OFFSITE_CONFIG_FILE:-$PROJECT_DIR/secrets/offsite_backup.env}
 
 for value_name in BACKUP_RETENTION_COUNT BACKUP_MIN_FREE_GB; do
   eval "value=\${$value_name}"
@@ -111,6 +112,13 @@ find "$BACKUP_DIR" -maxdepth 1 -type f \
       rm -f -- "$obsolete_file" "$obsolete_file.sha256"
     done
 
+offsite_status="not-configured"
+if [ -f "$OFFSITE_CONFIG_FILE" ]; then
+  failure_reason="Local backup is saved, but the encrypted upload to Cloudflare R2 failed."
+  OFFSITE_CONFIG_FILE="$OFFSITE_CONFIG_FILE" "$SCRIPT_DIR/offsite-backup.sh" "$backup_file"
+  offsite_status="uploaded"
+fi
+
 retained_count=$(find "$BACKUP_DIR" -maxdepth 1 -type f \
   -name 'pancake-data-hub-????????T??????Z.dump' | wc -l | tr -d ' ')
 backup_size=$(du -h "$backup_file" | awk '{print $1}')
@@ -121,8 +129,10 @@ send_alert \
   --detail "$(basename "$backup_file")" \
   --backup-size "$backup_size" \
   --disk-free "$disk_free" \
-  --retained-count "$retained_count"
+  --retained-count "$retained_count" \
+  --offsite "$offsite_status"
 
 echo "Backup created: $backup_file"
 echo "Local backups retained: $retained_count/$BACKUP_RETENTION_COUNT"
 echo "Disk free after backup: $disk_free"
+echo "Offsite copy: $offsite_status"
